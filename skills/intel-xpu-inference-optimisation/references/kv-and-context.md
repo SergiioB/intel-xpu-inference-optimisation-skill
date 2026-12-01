@@ -95,3 +95,9 @@ A huge architectural insight measured on B70 (`q8_0 K / q4_1 V`):
 - **Two critical scaling lessons:**
   1. **Evaluate cold long-context routes on end-to-end turn time (`TTFT + reply`) and `J/turn`, not decode `tok/s` alone.** A controlled `~10%` decode cost is paid back with interest on every cold `32K–128K` RAG/coding/agent turn up to `~791–1,455` output tokens.
   2. **Prefill speedup narrows at `128K` (`+25.1%` at `8K` -> `+4.2%` at `128K`)** as quadratic `O(L^2)` attention overtakes linear `O(L)` weight GEMMs — and on *warm prefix-cached* multi-turn agents (short delta prefill), decode speed dominates again so `GPTQ` retains its `~10%` decode edge.
+
+### 5.3 Gemma-4 Heterogeneous Head-Dim `fp8` vs `auto` KV Cliff (`DNR-049`, v3.15.0)
+- **Measured on `Gemma-4-26B-A4B-it` (`1x B70`, `230 W`, `vllm/vllm-openai-xpu:v0.31.0`, `TRITON_ATTN`):**
+  - `--kv-cache-dtype fp8`: `78.49 / 24.18 / 10.90 tok/s` at `0 / 8K / 32K`, `202.2 J/tok` at 32K.
+  - `--kv-cache-dtype auto`: **`86.04 / 58.24 / 40.49 tok/s`** at `0 / 8K / 32K` (**`2.41x` at 8K, `3.71x` at 32K**), **`112.45 J/tok`** at 32K (**`-44%` energy**), with `187,123` tokens of KV capacity (`5.7x` concurrent 32K requests).
+- **Rule:** Never assume `fp8` KV is a free win on heterogeneous head-dim / sliding+full attention models; always run a same-session `auto` vs `fp8` KV A/B at `8K` and `32K` before choosing a default.

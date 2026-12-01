@@ -49,3 +49,10 @@ Place each fact once:
 - Render static PNGs with Pillow at **2x resolution and LANCZOS downsample** for razor-sharp typography.
 - **Cookbook dashboard:** show realistic model-card decode vs context, cold prefill + TTFT vs context, and maximum proven context/KV pool by scheduler profile side by side.
 - **Social card (1600x900):** one headline claim using realistic card sampling (never greedy), <= 3 comparison rows, 3 fact tiles including a mandatory limit tile, and a full shape footer (`model@rev | sampling | output | power | prompt kind | date`). Always inspect the rendered PNG visually before publishing.
+
+## 6. Hugging Face Bit-Verified Checkpoint & Technical Report Publication (v3.15.0)
+
+1. **Per-tensor SHA-256 manifest + Hub `.gitattributes` sync:** Generate `tensor_sha256_manifest.json` (`--pack-unpack`), stage the final HF `README.md`, update `files["README.md"]` in the manifest, upload, then pull the Hub's canonical `.gitattributes` back and sync its digest into `tensor_sha256_manifest.json` before verifying every remote LFS shard SHA-256 against local staging and running `verify_public_hf_checkpoint.py`.
+2. **Explain packed `int32` Hub size badges:** HF Hub counts raw physical `.safetensors` elements, so `hf_int4_g16` (8x INT4 per `int32` `q_pack`) displays ~5B–7B on 26B–33B repos. Always add a 1-line note at the top of each HF model card.
+3. **Publish technical reports as a Static HF Space when `new-blog` is unavailable:** Personal HF accounts without Pro/Org cannot access `huggingface.co/new-blog`. Publish a clean, self-contained `sdk: static` HF Space (e.g. `SergiioB/hf-int4-g16-paper`, `pinned: true`) with local `figures/*.png` and add it alongside the checkpoints in a public **HF Collection** (`api.create_collection` + `api.add_collection_item`, description <= 150 chars).
+4. **Zero-slop prose & privacy gate:** Before pushing any public report or social asset, run an automated check asserting zero private paths (home dirs, local data mounts, DRI render nodes, LAN/Tailscale IPs, hostnames), zero AI-cliche filler, and explicit scope boundaries + negative results adjacent to headline numbers.

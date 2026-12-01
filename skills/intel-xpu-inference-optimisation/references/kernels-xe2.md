@@ -104,3 +104,11 @@ Before running a full benchmark with any new/modified Xe2 kernel:
 2. **Graph capture & replay check:** Verify the kernel runs identically inside `FULL_DECODE_ONLY` XPU graph replay vs eager mode (no host-side dynamic allocations or broken pointer captures!).
 3. **Full-round attribution:** Interleaved `control -> candidate -> control` on the actual engine of record.
 4. **Correctness lane + scenario suite:** Exact-answer battery + multi-depth retrieval + `dmesg` clean + VRAM restored to baseline.
+
+---
+
+### Cross-SKU Battlemage `ocloc` AOT Portability (`bmg_g31` vs `bmg_g21`, v3.15.0)
+
+- **Arc Pro B70 (`bmg_g31`, 32 Xe-cores / 32 GB)** and **Arc Pro B60 / B50 / B580 (`bmg_g21`, 16–20 Xe-cores / 12–24 GB)** share the exact same Xe2 DPAS (`K16 BF16`, `K32 INT8`), 2D block-I/O, and 128/256-GRF register file ISA.
+- However, prebuilt Level Zero zebins (`ocloc compile -device bmg_g31`) are device-tagged and will not load verbatim on `bmg_g21`. Parameterize `build_kernels.sh` with `OCLOC_DEVICE="${HF_INT4_G16_OCLOC_DEVICE:-bmg_g31}"` so `bmg_g21` users can rebuild in ~20 s with `HF_INT4_G16_OCLOC_DEVICE=bmg_g21 bash hf_int4_g16_xpu/native/build_kernels.sh`.
+- **Verified inside `vllm/vllm-openai-xpu:v0.31.0` (`ocloc 26.27.39122.11`):** All **52/52** native kernels in `hf_int4_kernels.cl` compile cleanly for `bmg_g21` with **0 register spills** (`256 GRF` prefill, `128 GRF` decode, `.ze_info` verified). Live runtime numbers on B60/B50 hardware remain unmeasured until community PRs land.
