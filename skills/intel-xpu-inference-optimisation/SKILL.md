@@ -90,6 +90,7 @@ Run `scripts/b70_ceiling.py` before writing code or launching long sweeps (`refe
 5. **Never fake cold prefill or misread display-card thermals.** Use unique entropy-first prefixes (`>= 64` chars) + `prefix_cache_hits_total == 0.0`. Gate non-display B70 `<= 55 C`, display B70 against its own idle (`<= 68 C`, `DNR-024`), and never profile 2-card B70 with `unitrace --device-timing` (`DNR-028`).
 6. **Never force-kill a server mid-prefill.** Drain/abort requests, send `SIGTERM`, wait for exit, and verify baseline VRAM and clean `dmesg`.
 7. **Gate custom kernels behind an opt-in switch** (default `0` = exact stock) and log every closed arm with a concrete **Revisit when** condition.
+8. **Never let the optimizer loop mutate the benchmark (anti-reward-hacking):** Freeze prompt files (`sha256`), output length (`>= 128` tokens for sustained decode), sampling, and timing before tuning; treat baseline and candidate identically. Disclose weights, activations, and KV cache precision beside every speed number (with served PPL/quality delta whenever KV drops below BF16), and keep repetitive NIAH probes separate from representative real-text speed and speculative-acceptance claims.
 
 ---
 
