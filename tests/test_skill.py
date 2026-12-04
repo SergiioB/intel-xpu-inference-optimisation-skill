@@ -31,12 +31,13 @@ class IntelXpuOptimisationSkillTests(unittest.TestCase):
             "examples/inkling2-mini-b70.json",
             "examples/qwen38-27b-dense-b70.json",
             "examples/nemotron35-30a3-b70.json",
+            "examples/qwen4-35b-a3b-b70.json",
         ]
         for rel in required:
             self.assertTrue((SKILL_DIR / rel).is_file(), f"missing skill file: {rel}")
 
     def test_all_example_specs_compute_clean_ceilings(self) -> None:
-        for name in ("inkling2-mini-b70.json", "qwen38-27b-dense-b70.json", "nemotron35-30a3-b70.json"):
+        for name in ("inkling2-mini-b70.json", "qwen38-27b-dense-b70.json", "nemotron35-30a3-b70.json", "qwen4-35b-a3b-b70.json"):
             cmd = [
                 sys.executable,
                 str(SKILL_DIR / "scripts" / "b70_ceiling.py"),

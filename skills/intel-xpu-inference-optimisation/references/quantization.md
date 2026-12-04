@@ -218,3 +218,12 @@ All receipts below were measured on **1x Intel Arc Pro B70 (`32 GB`, `230 W`)** 
 
 5. **Reduced-Vocab Opt-In INT4 Draft Head (`build_draft_head.py`) & `1-ULP` FP32 `d_row` Reduction (`a8851b2`):**
    - Multi-thread FP32 reduction for `d_row` can drift by 1 ULP across CPU thread counts while keeping `q_pack`/`u_pack` bit-exact; test exactness on `q_pack`/`u_pack` and 1-ULP tolerance on FP32 `d_row`. Note that `build_draft_head.py` ships the builder/verifier only (no vLLM engine hook).
+
+
+---
+
+### Host-Resident PLE / N-gram Table Compression Law (`Qwen4-35B-A3B`)
+
+- **Empirical Gaussian rate-distortion limit (`6.02 dB/bit/dim`):** Per-layer embedding (PLE) n-gram tables have near-isotropic Gaussian rows (`kurtosis ≈ 3`, flat eigenspectrum across `D=128`). Sub-4-bit schemes (2-bit scalar, 2–3 bit product quantization) hit the Shannon rate-distortion wall and collapse table SNR (`< 12 dB`).
+- **Optimal operating point (`LM4`, `9.54 GiB`):** Row-wise **4-bit Lloyd-Max (`LM4`)** achieves **`20.09 dB` SNR** at half the footprint of INT8 (`9.54 GiB` vs `19.37 GiB`), preserving full model quality while cutting disk and host RAM usage by `9.83 GiB`.
+- **Low-RAM host serving (`8–16 GB` RAM):** Pair either `INT8` or `LM4` tables with **`O_DIRECT` NVMe row streaming + a bounded host row cache** (`--ngram-residency auto`, `~4.15 GiB` total RSS) so hosts without `32–64 GB` RAM can still run full 35B-A3B models without OS page-cache thrashing or OOM.

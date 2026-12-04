@@ -112,3 +112,17 @@ Before running a full benchmark with any new/modified Xe2 kernel:
 - **Arc Pro B70 (`bmg_g31`, 32 Xe-cores / 32 GB)** and **Arc Pro B60 / B50 / B580 (`bmg_g21`, 16–20 Xe-cores / 12–24 GB)** share the exact same Xe2 DPAS (`K16 BF16`, `K32 INT8`), 2D block-I/O, and 128/256-GRF register file ISA.
 - However, prebuilt Level Zero zebins (`ocloc compile -device bmg_g31`) are device-tagged and will not load verbatim on `bmg_g21`. Parameterize `build_kernels.sh` with `OCLOC_DEVICE="${HF_INT4_G16_OCLOC_DEVICE:-bmg_g31}"` so `bmg_g21` users can rebuild in ~20 s with `HF_INT4_G16_OCLOC_DEVICE=bmg_g21 bash hf_int4_g16_xpu/native/build_kernels.sh`.
 - **Verified inside `vllm/vllm-openai-xpu:v0.31.0` (`ocloc 26.27.39122.11`):** All **52/52** native kernels in `hf_int4_kernels.cl` compile cleanly for `bmg_g21` with **0 register spills** (`256 GRF` prefill, `128 GRF` decode, `.ze_info` verified). Live runtime numbers on B60/B50 hardware remain unmeasured until community PRs land.
+
+
+---
+
+### Native Level Zero Xe2 Wave 4 Patterns (`Qwen4-35B-A3B`, `xe-serve v0.3.1`)
+
+Proven on `1×` and `2× Intel Arc Pro B70` (`bmg_g31`, 230 W) under official normal sampling (`T=1.0, top_p=0.95, top_k=20`), lifting `XeBit4` decode from `125.4 → 143.1 tok/s` (`K=0`) / `168.2 → 186.1 tok/s` (`K=1`) on `1× B70` and `148.5 → 172.9` (`K=0`) / `201.1 → 236.8 tok/s` (`K=1`) on `2× B70 --tp 2`:
+
+1. **Fold shared-expert GEMV into MoE decode (`D1-a`, `-160` launches/step) with bit-exact parity:** Appending shared-expert rows (`q >= P`) onto the routed-expert `gate_up + SiLU + prerot` and `down` kernels eliminates 160 small launches per decode step. **Critical parity detail:** shared rows MUST preserve the exact BF16 intermediate rounding and IEEE `exp` (not `native_exp`) of the unfused path; omitting BF16 rounding caused `KL = 0.023–0.040`, while matching it restored `KL = 0.000000` (`max_diff = 0.000000`).
+2. **Producer-fused Had128 (`D1-b`, `-40` launches/step):** Fuse the 128-wide Walsh-Hadamard transform directly into the preceding RMSNorm / gating producer kernels instead of launching a standalone Had128 pass (`KL = 0.000000`).
+3. **Subgroup occupancy sizing on B70 (`D3`):** B70 exposes `2,048` hardware subgroups (`32 Xe-cores × 8 EUs × 8 threads`). Small-N decode GEMVs (`N <= 2048`) launched at `32` subgroups/WG starve occupancy and run at `~300 GB/s` due to 5–7 µs start/tail overhead; sizing to `s16`/`s8` with branchless `bf16_gemv` improves utilization with `KL = 0.000000`.
+4. **N-slice-fastest MoE tile dispatch + 1-WG parallel bucket scan (`P1-a/b`):** Dispatching MoE prefill tiles with N-slice fastest improves L2 reuse on weights, and replacing a serial 32-thread bucket prefix scan with a 1-WG parallel scan (`qwen4_moe_bucket_scan_par`) removes `~1.4 ms/chunk` (`bit-exact=True`).
+5. **TP=2 sequence-parallel Hyper-Connections (`T1`) + fused decode all-reduce (`D2`):** On TP=2 prefill, running 4-stream Hyper-Connection projections on each rank's own row shard instead of duplicating full-chunk HC lifted 16K prefill from `6,253 → 6,578 tok/s` (`bit-exact=True`, including odd token counts `M=35`). On TP=2 decode, fusing the small all-reduce directly into the next `comb_norm` removes `78` launches/step (`bit-exact=True`).
+6. **Cross-IGC 0-spill portability (`ocloc 26.05` & `26.44+`):** Adding `__attribute__((opencl_unroll_hint(1)))` on inner tile loops kept all `13/13` kernel packs at **0 register spills** on both `bmg_g21` and `bmg_g31` across `IGC 2.28.4` and `IGC 2.43.9` (verified live on `79,789`-tok 3-code NIAH `3/3`).
