@@ -126,3 +126,77 @@ Proven on `1×` and `2× Intel Arc Pro B70` (`bmg_g31`, 230 W) under official no
 4. **N-slice-fastest MoE tile dispatch + 1-WG parallel bucket scan (`P1-a/b`):** Dispatching MoE prefill tiles with N-slice fastest improves L2 reuse on weights, and replacing a serial 32-thread bucket prefix scan with a 1-WG parallel scan (`qwen4_moe_bucket_scan_par`) removes `~1.4 ms/chunk` (`bit-exact=True`).
 5. **TP=2 sequence-parallel Hyper-Connections (`T1`) + fused decode all-reduce (`D2`):** On TP=2 prefill, running 4-stream Hyper-Connection projections on each rank's own row shard instead of duplicating full-chunk HC lifted 16K prefill from `6,253 → 6,578 tok/s` (`bit-exact=True`, including odd token counts `M=35`). On TP=2 decode, fusing the small all-reduce directly into the next `comb_norm` removes `78` launches/step (`bit-exact=True`).
 6. **Cross-IGC 0-spill portability (`ocloc 26.05` & `26.44+`):** Adding `__attribute__((opencl_unroll_hint(1)))` on inner tile loops kept all `13/13` kernel packs at **0 register spills** on both `bmg_g21` and `bmg_g31` across `IGC 2.28.4` and `IGC 2.43.9` (verified live on `79,789`-tok 3-code NIAH `3/3`).
+
+---
+
+### `xe-serve v0.5.0` Dual-SKU (`bmg_g21` + `bmg_g31`) 0-Spill & Prefill/Vocab Lessons (2026-12-06)
+
+- **Hard 0-Spill Gate across BOTH `bmg_g21` (B50/B570/B580/B60) and `bmg_g31` (B65/B70) and BOTH IGC generations (`ocloc 26.05` / IGC `2.28.4` and `ocloc 26.44` / IGC `2.43.9`):**
+  - Never compile or ship an OpenCL kernel pack without verifying `0 B` private memory / register spills on BOTH `bmg_g21` and `bmg_g31` via `kernels/build_all.sh`.
+  - Use **dual-zebin compilation** (`default` 256-GRF for tall prefill tiles, `decode128` 128-GRF for latency-bound `M=1..16` decode/verify kernels) to avoid EU occupancy stalls while maintaining `0 B` spill.
+- **`DNR-056` (`tile64` + `P1-a` N-slice-fastest dispatch + 1-WG parallel bucket scan):** On `moe_intermediate_size=512` (`256` experts top-8), `tile64` with `__attribute__((opencl_unroll_hint(1)))` beats wider `lpt64n32` (`64M × 32N`) while holding `0 B` spills across all 13/13 kernel packs on both SKUs and both IGC versions.
+- **`DNR-057` (Large-vocab reduction fail-closed guard):** Never hardcode `nwg` in two-stage `topk`/`argmax` reductions (`nwg=32` silently dropped token IDs `>= 98,304` on `V=248,320`, including `</think>` and `<|im_end|>`!). Always compute `nwg = ceil(eff_V / (wg_size * stride))` and assert coverage fail-closed.
+- **Bit-exact speculation & vision isolation (`xe-serve v0.5.0`):** DFlash-2 K=7, MTP K=2, and Serial decode MUST match with `ndiff == 0` under greedy; prefix-cache keys MUST isolate multimodal image hashes cleanly (two-different-images same-text test).
+
+
+---
+
+## 4. `xe-serve v0.10.0` / `v0.11.0` Native OpenCL Xe2 Playbook
+
+### 4.1 Hard compiler gates
+
+- Every dispatched kernel must compile with **`0 B` spill on both `bmg_g21` and `bmg_g31`**. `kernels/build_all.sh` enforces this through `.ze_info`, plus an exact per-module kernel-count gate; adding or renaming a kernel without updating the expected count fails the build (`xe-serve v0.11.0 kernels/build_all.sh`).
+- The v0.11.0 pack is **25 AOT modules / 75 files** (`CHANGELOG.md`; `docs/AGENT-UPGRADE-v0.11.0.md`). A changelog line is internally inconsistent (`250` in the release header vs `244` in the detailed notes). Directly executing `kernels/build_all.sh` at this commit and counting prefix-gated kernels with `grf_count = 128` in `.ze_info` gives **299 per device**, i.e. **598 kernel/device lookups across `bmg_g21` + `bmg_g31`**; use the exact `TARGETS` table as the authoritative gate, not either stale prose count.
+- Build decode/verify at 128 GRF and large prefill tiles at 256 GRF. 256-GRF mode doubles registers per thread but halves threads/Xe-core (`64 -> 32`); an unlisted decode128 prefix can hide a spill, so update both the prefix filter and expected count (`docs/optimization_playbook.md`; `kernels/build_all.sh`).
+- Use `intel_reqd_sub_group_size(16)` when the operand layout assumes SIMD16. Choose SIMD16 vs SIMD32 deliberately: SIMD32 reduces subgroup count and sometimes shuffle overhead, but raises per-subgroup register/live-range pressure; measure occupancy instead of assuming wider is better.
+- Watch the local-size product: `lws_x * lws_y * lws_z` multiplies register and SLM demand per workgroup. High occupancy comes from enough concurrent workgroups per Xe-core, not from the largest tile that compiles.
+
+### 4.2 Concrete OpenCL C traps observed in the Xe2 lab
+
+1. **`gws` is total work-items, never `num_groups`.** `gws=4096, lws=64` gives 64 groups. Passing `gws=64` because you want 64 groups launches only one group and silently processes only 64 blocks in kernels indexed by `get_global_id`.
+2. Use **`vloadN(offset, scalar_ptr)`** when the base pointer type differs; casting a scalar/ushort pointer to `uintN*` causes ambiguous `vload` or alignment errors.
+3. These are BF16 kernels without `half`: use exact float overloads of `max`/`fmax` and explicit BF16 conversion helpers. Do not introduce `half` temporaries.
+4. Use aligned `uint4` (16 B, eight BF16) and `ushort8` block IO for coalescing. Row strides must be 16-byte aligned before any `uint4*` cast.
+5. Prefer `sub_group_reduce_add/max` and `sub_group_shuffle*` over SLM reduction trees when the reduction is contained in one subgroup.
+6. Pad or pad-swizzle 2-D SLM tiles to avoid bank conflicts; measure before and after because fusion can move the bottleneck from DRAM to SLM.
+7. Low-GRF decode/bandwidth kernels need minimal live accumulators, hoisted invariants, and many independent global loads. Do not carry a tile across iterations into DPAS; IGC may copy it (`docs/optimization_playbook.md`).
+
+### 4.3 v0.10.0 structural techniques now part of the floor
+
+All figures cite `xe-serve v0.11.0 CHANGELOG.md` unless another file is named.
+
+- **Fused 32-SG W4A8 MoE + contiguous 2-D block down:** fused 64-row/WG `Local=512` gate/up + SiLU + FWHT-128 + ActQ8 removed **10.24 GB** of BF16 intermediate DRAM traffic and 40 launches (`+212.9 tok/s`); contiguous inverse-permutation gather removed **10.74 GB** of random 32 B scatter (`+216.8 tok/s`).
+- **`256M×256N` `Local=512` dense XMX prefill:** 4 M-SGs × 8 N-SGs, 4× L1 weight sharing, `kb=0,2` prefetch, and `PANEL_N=8` L2 swizzle; W8A8 prefill improved `110.3 -> 101.3 ms` (`+143.2 tok/s`), while BF16 GEMM v2 improved `10.70 -> 6.04 ms` (`-43.6%`, `+100.5 tok/s`).
+- **QSA XMX prefill v3:** double-buffered one-barrier SLM, 256-byte subgroup block IO, D-half QK split (`384 -> 256` DPAS/WG), and sparse-index prefetch four tiles ahead: `173 -> 53.4 ms` at 8K (`3.2x`) and `255 -> 81.1 ms` at 32K (`3.1x`).
+- **Low-GRF decode:** zero-SLM/zero-barrier `qwen4_i8_row_decode_nosplit` uses 8 N-blocks/WG and two-stage pipelined weight reads; Split-K4 HC uses 4 KiB SLM plus 32 KiB L2 partials and removes atomics (`-14.4%` HC at `M=8`).
+- **DFlash-2 XMX block attention:** `q4df_block_attn_xmx_bf16` uses 32 KiB double-buffered SLM and processes all `B <= 8` query rows per 8-head GQA tile, removing 8× redundant sliding-window K/V reads (`+9.1%` CLI 8K decode; `+15.3%` short `C=2`; `+28.8%` 6.4K `C=2`).
+- **High concurrency:** 13 pointer-table multi-slot kernels and small-M HC acceleration lift `C=32` continuous batching to **`688.3 tok/s`** (`+33.4%`, `ndiff = 0`).
+
+### 4.3a v0.9/v0.10 system-level numbers that change kernel priorities
+
+- v0.10 Track 2B prefill: XeBit4.9 reaches **`11,850.5 tok/s` at 8K** (`+83.3%`), **`10,782.7` at 32K** (`+90.3%`), **`8,789.3` at 128K int8** (`+73.8%`); XeBit4.3 reaches **`9,721.7 tok/s` at 8K** (`+57.4%`) (`CHANGELOG.md`).
+- v0.9 unified paged KV: `8×262,144` virtual slots boot in **`20.23 GiB` base + `9.07 GiB` pool** (`~409K` pooled BF16 tokens); a short prompt arriving `200 ms` into a `28K` cold prefill completes in **`0.28 s` vs `8.15 s`** with priority prefill preemption (`docs/AGENT-UPGRADE-v0.9.0.md`).
+- v0.9 batched `1207` MTP: **`124.1` serial / `211.2` C=1 / `288.3` C=2 / `312.9` C=4 / `334.9` C=8 tok/s**, all bit-exact (`docs/AGENT-UPGRADE-v0.9.0.md`).
+- v0.9 `#53`: 128K `qwen4_qsa_topk512_select` falls **`2.193 -> 0.459 ms`** (`4.78x`), 8K DFlash-2 `K=7` reaches **`395.8 tok/s`**, and 128K MTP `K=3` **`218.1 tok/s`** (`docs/AGENT-UPGRADE-v0.9.0.md`).
+
+### 4.4 v0.11.0 structural techniques now part of the floor
+
+- **ManifoldKV (`manifold_2b|3b|4b|5b`):** 0-byte Cauchy-Schwarz preconditioning, in-register orthonormal FWHT-256, exact `N(0,1)` Lloyd-Max codebooks, and exact 4-token BF16 attention sinks produce **`3.12x–7.53x`** KV compression (`CHANGELOG.md`; `docs/AGENT-UPGRADE-v0.11.0.md`). Live 2×B70 Track 1B `M=8192` + `manifold_4b`: **`12,366.4 tok/s`** prefill and **`136.1–157.7 tok/s`** decode (`docs/AGENT-UPGRADE-v0.11.0.md`).
+- **Single-pass `M=9..16` speculative verify:** nine new 128-GRF grouped BF16 XMX MoE and W8A16 Split-K4 decode HC kernels remove the 2×8-row weight-read cliff. Fresh C++ generation: **`335.71 -> 379.76 tok/s`**; code refactor: **`502.10 -> 534.01–535.25 tok/s`**, peak 16-token step **`~973 tok/s`**, `ndiff = 0/255` (`CHANGELOG.md`).
+- **Fused prefill activation + FWHT-128 + INT8 ActQ:** vectorized BF16 elementwise/norm kernels process 8 BF16/thread via `uint4`; `qwen3_gdn_norm_gate_bf16` uses one subgroup per head (`Local=16`), 256-byte block reads/writes, 0 SLM, and 0 barriers (`CHANGELOG.md`).
+- **W3A8/W4A8 `256M×256N` XMX prefill:** `64M×32N` tiles per subgroup, value-returning 2-D block reads (`u16_m32k16v2`, `u32_m8k16v1`), 3-op 16-bit-scale SWAR unpack, 4× L1 sharing, deduplicated prefetch, and `PANEL_N=8` swizzle (`CHANGELOG.md`).
+- **TP=2 full-layer BCS/CCS overlap:** two-microbatch compute/copy-engine overlap lifts Qwen4 `8,820`-token prefill **`9,659.0 -> 13,109.5 tok/s`** (`+35.7%`), pure 8K to **`14,744.7 tok/s`**, non-P2P host-staged overlap to **`13,242.0 tok/s`**, and Qwen3 AG+RS **`2,699.2 -> 3,196.8 tok/s`** (`+18.4%`) (`docs/AGENT-UPGRADE-v0.11.0.md`; `CHANGELOG.md`).
+- **DFlash-2 draft shrinking:** 32K vocab map + W4A16 draft cuts draft time **`1.06 -> 0.92 ms`** (`-13.2%`) and load **`3,254 -> 2,328 ms`** (`-28%`); `XE_DFLASH_TP=1` saves **`665 MiB`** rank-0 VRAM with `ndiff = 0/127` (`CHANGELOG.md`).
+- **Flash-180B copy-engine routing:** layer-major MoE routing overlapped with copy-engine events cuts route time **`3,035.3 -> 1,597.0 ms`** (`-47.4%`) (`CHANGELOG.md`).
+- **Systems primitives:** hardware-MMU unified paged KV (2 MiB pages), COW Tier-2 KV deduplication, batched `1207` MTP `C=1..4`, layer-major MTP prefill, Gemma 4 E4B + native Assistant MTP, and DFlash-2 all compose with the kernel floor (`CHANGELOG.md`; `docs/AGENT-UPGRADE-v0.9.0.md`; `docs/AGENT-UPGRADE-v0.11.0.md`).
+
+### 4.5 Measurement protocol that is actually usable
+
+- Never quote a single-shot kernel invocation. In the Xe2 RL lab, consecutive single-shot invocations of the same kernel on an idle GPU showed **43% spread**; that noise swamps most micro-optimizations.
+- Use the balanced six-block controlled sequence **`AB,BA,AB,BA,AB,BA`** with identical inputs, clocks/power state, and command environment. Include a canary reference kernel in every block and reject the session when canary drift exceeds **5%**.
+- Enforce held-out-seal discipline: tune and select only on training tasks; no training/eval leakage, no eval-shaped constants, no eval-derived early stopping.
+- Report `median_us`, bytes, achieved GB/s, `%` of the 525 GB/s sustained ceiling, ocloc GRF/spill/SIMD for both targets, workgroup count/occupancy, hardware, concurrency, seeds, and rollback toggle.
+
+### 4.6 Device-selection trap verified in the lab
+
+`ZE_AFFINITY_MASK=1` renumbers devices inside the OpenCL ICD. An OpenCL harness then sees the masked card as index 0, so `--device 1` fails with **“Device index out of range”**. The robust selector is to leave the affinity mask unset and pin the PCI bus address instead (lab example: second B70 at `0000:0f:00.0`). This affects both Level-Zero and OpenCL harnesses that mix mask-based and index-based selection.

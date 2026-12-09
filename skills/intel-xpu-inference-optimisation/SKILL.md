@@ -2,14 +2,16 @@
 name: intel-xpu-inference-optimisation
 description: >
   Hill-climb local LLM serving speed and context capacity on Intel Arc Pro B60/B70
-  (Battlemage Xe2, bmg_g31) and Intel XPU GPUs across vLLM XPU, TensorFold XPU,
-  exl3xpu, llama.cpp SYCL, and Strata/XeStrata: single-user and concurrent decode
+  (Battlemage Xe2, bmg_g21 & bmg_g31) and Intel XPU GPUs across xe-serve,
+  vLLM XPU, TensorFold XPU, exl3xpu, llama.cpp SYCL, and Strata/XeStrata: single-user and concurrent decode
   tok/s, cold prefill tok/s and TTFT, speculative decoding (DFlash2, DSpark, MTP),
   KV cache and SWA max-context tuning, 16-byte aligned packs, peer-store TP2, AOT
   CUTLASS Xe2 kernels, and energy (J/token) under live VRAM, thermal, and 3-class
-  correctness gates. Computes Intel Xe2 silicon rooflines first, checks closed arms
-  (DNR-001..DNR-053), runs noise-controlled single-variable A/B tests, and qualifies
-  every winner with realistic model-card sampling and exact retrieval before publishing.
+  correctness gates. Computes Intel Xe2 silicon rooflines first, uses the xe-serve v0.11.0
+  25-module/75-file dual-target zero-spill kernel floor as current primitives, checks closed arms
+  (DNR-001..DNR-057), runs noise-controlled AB/BA experiments with canary drift rejection,
+  and qualifies every winner with bit-exactness, realistic model-card sampling, and exact
+  retrieval before publishing.
 ---
 
 # Intel XPU Inference Optimisation (Hill-Climbing on Arc Pro B60/B70 & Xe2)
@@ -33,7 +35,9 @@ Read only the reference file needed for the current step:
 - `references/quantization.md` — Complete Intel Xe2 quantization & drafter economics guide (12-family data-free hierarchy, `HF-INT4-G16/1` (`Had128`) & `/2` (uniform `Had64` MoE), trellis `TFQ3` vs scalar trade-off, `BiasCorr` 4-check served-kernel OOD gate, `2.0–2.54 MiB` `shared_only` MoE law, 2-bit `31 -> 93/160` rescue vs 3-bit 1,024-cap null, mandatory negative controls, **plus v3.10.0 V1 mathematical bounds, 7 killed format/rotation dead ends, full-$H$ closed-loop uncentered GPTQ inside exact V1 (`Exp 19-Full`, v3.12.0–v3.14.0: **64L WT2 KL `-39.32%` (`0.01643`), Code KL `-30.44%` (`0.08972`)**, `p=1.0`, **live `vllm serve` (`native`, `0` Triton fallbacks) WT2 PPL `7.956 -> 7.886`, Code `2.556 -> 2.518`, decode `29.92` vs `29.69 tok/s`**, **beats trellis `TFQ3-4b` DF by `-35% / -19%`** with 0 format/kernel change & no `BiasCorr` needed via `0.05/0.10/0.35` per-projection shrinkage), and the Weights-vs-vLLM ROI decision matrix; **plus v3.15.0 `vllm-hf-int4-g16-xpu@v0.4.1`: 2nd dense family `Nanbeige4.3-33B` (`-62.6%/-61.7%` KL, served PPL `0.58%/0.26%`), 128-expert MoE `Gemma-4-26B-A4B-it` (`--chat-template` calibration law, `V2_GPTQ_AUTO` parity arm `0.74%/0.76%`, `17/26 -> 20/26` `3 fixed / 0 broken`, `86.0/58.2/40.5 tok/s` w/ `auto` KV `DNR-049`), `4.26 vs 4.50 bpw` MLX math, and `bmg_g21` `52/52` spill-free `ocloc` portability**).
 - `references/kv-and-context.md` — KV cache K/V asymmetry & KL-divergence table, plain Hadamard-rotated 3-bit/4-bit KV vs TurboQuant 1-bit QJL (`3.13x / 2.65x` lower KL, `256K` projected in `20.5 GiB`), `Exp 22` live `8K -> 128K` end-to-end turn-latency & break-even output scaling, FP8 E4M3 KV 512K Chunked-LSE (`+0.07%` PPL @ 245K), 11-turn session stability, and v3.16.0 compressed KV on Xe2 (`vllm-hf-int4-g16-xpu@v0.5.0`: per-model capacity, cached-position PPL scoring, rotated V, native XMX decode `2.4x` at 128K, boot-to-boot score variation `DNR-053`).
 - `references/engines-and-topology.md` — 6-engine capability matrix (`vLLM XPU`, `TensorFold XPU`, `exl3xpu`, `llama.cpp SYCL`, `Strata/XeStrata`, `OpenVINO GenAI`), MoE (`150 W`) vs Dense (`180 W / 230 W`) power sweet spots, and dual-B70 topology rules.
-- `references/kernels-xe2.md` — Battlemage Xe2 (`bmg_g31`) GPU kernel engineering guide: **dual-zebin 128-GRF decode vs 256-GRF prefill occupancy law**, small-M DPAS W4A16 & Digit-DPAS (`M=1..32`, killing `M=4` FMA collapse & `M=4->5` cliff), prefill A-tile `16x` re-read diagnostic, AOT `icpx`, 16B/64B alignment, CUTLASS Xe2 grouped GEMM + device-side graph-safe grouped MoE prefill (`3.41x–3.52x` @ `M=512`), fail-closed MoE admission invariants, Chunked-LSE FP8 prefill (`11x`), pure-PyTorch XPU ViT porting, peer-store collectives, and closed Xe2 kernel patterns.
+- `references/xe2-agent-compact-skill.md` — **Compact first-principles Xe2 hardware + transformation card for on-device coding agents:** bottleneck decision tree, correctness traps, structural kernel primitives, and self-enforced acceptance gates.
+- `references/xe2-round3-delta-data.md` — Round-3 telemetry-driven delta-optimization JSONL spec for training tasks only (`T01..T16`), including telemetry schema, <=4096-token conditioning, winner gates, and held-out-seal rules.
+- `references/kernels-xe2.md` — Battlemage Xe2 (`bmg_g21`/`bmg_g31`) GPU kernel engineering guide: **dual-zebin 128-GRF decode vs 256-GRF prefill occupancy law**, small-M DPAS W4A16 & Digit-DPAS (`M=1..32`, killing `M=4` FMA collapse & `M=4->5` cliff), prefill A-tile `16x` re-read diagnostic, AOT `icpx`, 16B/64B alignment, CUTLASS Xe2 grouped GEMM + device-side graph-safe grouped MoE prefill (`3.41x–3.52x` @ `M=512`), fail-closed MoE admission invariants, Chunked-LSE FP8 prefill (`11x`), pure-PyTorch XPU ViT porting, peer-store collectives, xe-serve v0.10/v0.11 native OpenCL techniques, controlled AB/BA kernel measurement, device-selection traps, and closed Xe2 kernel patterns.
 - `references/levers.md` — Workload regime matrix + 15 proven Intel XPU levers ordered by measured ROI across 12+ model families.
 - `references/gotchas.md` — All closed arms (`DNR-001`..`DNR-053`) & hard-won Level Zero, SYCL, Triton, vLLM, MoE memory-cap, 384-token truncation, served-kernel gating, and quiet-host monitor traps.
 - `references/methodology.md` — 3-class correctness-lane framework, noise-controlled interleaved A/B, realistic card sampling, cold-cache & 512K KV quality gates, end-to-end turn latency vs decode-only evaluation, single-author validation disclosure, the **Adversarial Forensic Review Posture & 24-Point Audit Checklist**, and the **Multi-Model Adversarial Swarm & Real-Weight Falsification Protocol (v3.10.0)**.

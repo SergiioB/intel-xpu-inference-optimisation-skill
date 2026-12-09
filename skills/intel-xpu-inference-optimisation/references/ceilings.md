@@ -80,3 +80,31 @@ Divide by practical BF16 XMX (`~78 TFLOPS`) — or `~180 TFLOPS` only when **tru
 - **Dense 27B at 250K–262K:** On 1x B70, `exl3xpu` fp8 KV holds `287K` KV tokens (`245K` real prompt); TensorFold fits `250K` on 1 card with `int8` KV (`20.7 tok/s`, no prompt cache left over — `DNR-023`) or `250K` with `bf16` KV on 2 cards `--tp 2` (`63.3 tok/s`).
 
 Run `python3 skills/intel-xpu-inference-optimisation/scripts/b70_ceiling.py --spec examples/<model>.json` on the worked examples (`inkling2-mini-b70.json`, `qwen38-27b-dense-b70.json`, `nemotron35-30a3-b70.json`).
+
+---
+
+## 5. Single-Card Battlemage `bmg_g21` SKU Roofline Table (`B50` / `B570` / `B580` vs `B70`)
+
+| SKU | Arch / Target | Xe-cores | VRAM (Usable Cap) | Pin BW | Practical Decode BW (~86%) | Target `Qwen4-35B-A3B` Weight Budget (`--no-mtp`) |
+|---|---|---:|---|---:|---:|---|
+| **Arc Pro B50** | `bmg_g21` | `16` | `16 GB` (`~15.0 GiB`) | `224 GB/s` | `~193 GB/s` | `<= 12.0–13.5 GiB` (fits `64K–128K` KV + DFlash-2) |
+| **Arc B580** | `bmg_g21` | `20` | `12 GB` (`~11.2 GiB`) | `456 GB/s` | `~392 GB/s` | `<= 9.0–10.2 GiB` (fits `32K–64K` KV) or hybrid host-RAM MoE |
+| **Arc B570** | `bmg_g21` | `18` | `10 GB` (`~9.2 GiB`) | `380 GB/s` | `~327 GB/s` | `<= 7.5–8.3 GiB` or hybrid host-RAM MoE (`--moe-host-layers` / cache) |
+| **Arc Pro B70** | `bmg_g31` | `32` | `32 GB` (`~30.5 GiB`) | `608 GB/s` | `~525 GB/s` | `16.24–23.66 GiB` (`XeBit4.3` / `4.9` / `6.1`), simulate `bmg_g21` via `--vram-cap` |
+
+*Always simulate `bmg_g21` capacity limits on B70 using `--vram-cap 15.0 / 11.2 / 9.2` AND compile kernels for `bmg_g21` explicitly (`0 B` spill required on both `bmg_g21` and `bmg_g31`). Scale B70 bandwidth-bound decode projections proportionally by pin BW (`224/608`, `380/608`, `456/608`), clearly labeled as derived until measured live on `bmg_g21` silicon (`R8`).*
+
+
+---
+
+## 6. `xe-serve v0.11.0` Battlemage Systems Ceiling Update
+
+All figures below cite the `xe-serve v0.11.0` checkout file named in parentheses.
+
+- **Kernel-pack gate shape:** `v0.11.0` ships **25 AOT modules / 75 files** (`bmg_g21` + `bmg_g31` + SPIR-V) with **`0 B` register spills** and SHA-256 `7711397612c437dd0d87be8d84e9e5bed87747efa1ed213fb3b7ed8ea43b879f` (`CHANGELOG.md`; `docs/AGENT-UPGRADE-v0.11.0.md`). `kernels/build_all.sh` compiles 25 target entries and enforces exact per-module kernel counts (`41`, `41`, `15`, `11`, `6`, `11`, `20`, `20`, `7`, `15`, `9`, `9`, `72`, `72`, `122`, `122`, `5`, `5`, `22`, `22`, `78`, `78`, `33`, `33`, `13`) plus the zero-spill gate (`kernels/build_all.sh`). The changelog’s prose lookup count is internally inconsistent (`250` vs `244`); direct compilation/counting of `grf_count=128` prefix-gated kernels at this commit yields `299` per device / `598` kernel-device lookups, so use `TARGETS` rather than prose as the gate.
+- **B70 physics used by the v0.11 kernels:** 32 Xe2 cores, 24 MiB L2 (the QSA row tiler keeps score tiles `<= 12 MiB`; `src/qwen4_model.cpp`), 128 KiB SLM per Xe-core (`references/ceilings.md` existing silicon table), and 608 GB/s pin bandwidth. Use **525 GB/s** as the conservative sustained-copy roofline, while optimized `M=1` decode streams in xe-serve report **560–574 GB/s** (`docs/BENCHMARKS.md`; `docs/optimization_playbook.md`).
+- **GRF occupancy arithmetic:** 256-GRF mode doubles per-thread registers but halves hardware threads per Xe-core (`64 -> 32`); decode/verify kernels are therefore built in separate 128-GRF zebins and large prefill tiles in 256-GRF zebins (`docs/optimization_playbook.md`; `kernels/build_all.sh`).
+- **Current prefill frontier:** Qwen4 TP=2 full-layer BCS/CCS overlap reaches **`13,109.5 tok/s`** on an `8,820`-token prompt, **`14,744.7 tok/s`** pure `8K` full-chunk prefill, and **`13,242.0 tok/s`** with non-P2P Host-USM staging (`docs/AGENT-UPGRADE-v0.11.0.md`). Qwen3.8-27B TP=2 reaches **`3,196.8 tok/s`** (`+18.4%`) with BCS AG+RS overlap (`CHANGELOG.md`).
+- **Current decode/verify frontier:** single-pass `M=9..16` verify reaches **`535.3 tok/s` `C=1`** on a code-refactor workload, **`3.35x`** its `159.31 tok/s` serial control, with a peak 16-token step rate of about **`973 tok/s`** (`CHANGELOG.md`; `docs/AGENT-UPGRADE-v0.11.0.md`).
+- **KV compression frontier:** packed INT4 QSA KV gives about **`3.4x`** KV VRAM reduction (`CHANGELOG.md`); ManifoldKV `manifold_2b..5b` spans **`3.12x–7.53x`** KV compression (`CHANGELOG.md`; `docs/AGENT-UPGRADE-v0.11.0.md`). Treat compression as a capacity/bandwidth lever only after its attention-quality lane is declared.
+- **Measurement arithmetic:** report `achieved_GB_s = bytes / median_us / 1e3`, `pct_of_peak = achieved_GB_s / 525 * 100`, and compare kernel medians only under controlled interleaving. Single-shot invocation order is not evidence (see `references/kernels-xe2.md` measurement protocol).

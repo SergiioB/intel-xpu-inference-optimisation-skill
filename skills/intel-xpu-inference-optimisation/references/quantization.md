@@ -227,3 +227,57 @@ All receipts below were measured on **1x Intel Arc Pro B70 (`32 GB`, `230 W`)** 
 - **Empirical Gaussian rate-distortion limit (`6.02 dB/bit/dim`):** Per-layer embedding (PLE) n-gram tables have near-isotropic Gaussian rows (`kurtosis ≈ 3`, flat eigenspectrum across `D=128`). Sub-4-bit schemes (2-bit scalar, 2–3 bit product quantization) hit the Shannon rate-distortion wall and collapse table SNR (`< 12 dB`).
 - **Optimal operating point (`LM4`, `9.54 GiB`):** Row-wise **4-bit Lloyd-Max (`LM4`)** achieves **`20.09 dB` SNR** at half the footprint of INT8 (`9.54 GiB` vs `19.37 GiB`), preserving full model quality while cutting disk and host RAM usage by `9.83 GiB`.
 - **Low-RAM host serving (`8–16 GB` RAM):** Pair either `INT8` or `LM4` tables with **`O_DIRECT` NVMe row streaming + a bounded host row cache** (`--ngram-residency auto`, `~4.15 GiB` total RSS) so hosts without `32–64 GB` RAM can still run full 35B-A3B models without OS page-cache thrashing or OOM.
+
+---
+
+### `xe-serve v0.5.0` Qwen4-35B-A3B XeBit 4-Tier Ladder & Sub-4-Bit Xe2 Physics (2026-12-06)
+
+#### Verified `Qwen4-35B-A3B` 4-Tier Runtime-Faithful KL Ladder (`[MEASURED-RECEIPT]`)
+Measured directly via `xe-serve v0.5.0 --eval-seq-logits` on **`n = 2,048 (4×512)`/domain (WT2 + Code)** vs unquantized BF16 gold, with default **lossless per-row W8A16 VNNI Hyper-Connections** and **per-row W8A16 `lm_head`** (`0` extra VRAM, `-84%` RMSE vs W8A8 `actq8`, `100%` DFlash-2 compatible):
+
+| Tier | Eff. bpw | Weight VRAM (`12K` Alloc) | Recipe (0-Spill Native Xe2) | WT2 Mean KL ↓ | Code Mean KL ↓ |
+|---|---:|---:|---|---:|---:|
+| **`XeBit4.3`** | `4.293` | `16.24 GiB` (`16.98`) | W8A16 dense+shared, XeBit3 MoE `gate_up`, XeBit4 MoE `down_proj` | `0.11106` | `0.18396` |
+| **`XeBit4.9`** | `4.906` | `18.74 GiB` (`19.48`) | W8A16 dense+shared, XeBit4 all MoE | `0.06581` | `0.11622` |
+| **`XeBit6.1`** | `6.113` | `23.66 GiB` (`24.40`) | W8A16 dense+shared + all 40 MoE `down_proj`, XeBit4 `gate_up` | `0.05206` | `0.10755` |
+| **`XeBit8.6`** | `8.555` | `32.22 GiB` (`17.84/GPU TP2`) | All-W8A16 INT8 across dense, shared & all 256 routed MoE experts | `0.03194` | `0.06848` |
+
+#### Key Sub-4-Bit & MoE Rules Learned (Do Not Repeat)
+1. **Per-row W8A16 VNNI beats W8A8 `actq8` on high-kurtosis anchors (`lm_head`, 4-way Hyper-Connections):** `-84%` RMSE at `0` extra VRAM and preserves `ndiff == 0` DFlash-2 parity. Never drop `hc` or `lm_head` to destructive low bits before exhausting routed MoE (`93.5%` of GPU text weights on Qwen4-35B-A3B).
+2. **`DNR-055` (PLE isotropic Gaussian floor):** Never attempt sub-4-bit scalar/PQ compression of the `20.5B` Layer-1 PLE n-gram table (`D=128` flat eigenspectrum collapses `< 12 dB` SNR). Use shipped 4-bit Lloyd-Max (`LM4`, `9.54 GiB`, `20.09 dB` SNR) streamed via `O_DIRECT` NVMe (`~4.15 GiB` bounded RSS).
+3. **Sub-4-bit Xe2 Scalar-ALU Roofline Gate (`bmg_g21` & `bmg_g31`):**
+   - Xe2 has **no native FP4/FP8 DPAS**; INT8 DPAS (`K=32`) is **2.0× BF16 TFLOPS** (`367 INT8 TOPS` vs `183.5 FP16 TFLOPS` on B70).
+   - At `2.0 bpw` on `608 GB/s` B70 (`2.43e12` weights/s), total scalar ALU budget is only **`~4.7 ops/weight`**. Multi-instruction FP16-output trellises (`EXL3 mcg` / `Q4NX` at `~5.25 ops/wt`) saturate scalar ALUs before reaching GDDR6 roofline (`DNR-029`: DPAS-free EXL3 probe was `28.7×–62×` slower).
+   - **Rule for `< 3.0 bpw` Xe2 kernels:** Decode MUST be **lookup-free, register-only, `<= ~1.5 ops/weight`**, and land **directly as packed `uint8`/`int8`** for native INT8 XMX DPAS (e.g., `FITQ` `t2`/`t2p5`/`t3` 3-op/4-weight `u32 -> 4×u8` decoder, or integer-grid Lloyd-Max INT8-DPAS).
+4. **Keep `gate_up` vs `down_proj` asymmetric:** On SwiGLU MoE (`down_proj` has `K=512` post-SiLU outliers feeding directly into the residual / Hyper-Connections), give `down_proj` more bits than `gate_up` and protect early/late layers + GDN/full-attn projections (`BiasCorr` / `UD` finding: dense attention + shared MLP dominate KL error).
+
+
+---
+
+## 6. `xe-serve v0.10.0` / `v0.11.0` Quantization & Compression Update
+
+### 6.1 Qwen4-35B-A3B XeBit ladder (source: `docs/QUANTIZATION-TIERS.md`)
+
+| Tier | Effective bpw | Weight VRAM (`12K` alloc) | Runtime recipe | WT2 / Code mean KL | Fit guidance |
+|---|---:|---:|---|---|---|
+| `XeBit4.3` Compact | `4.293` | `16.24 GiB` (`16.98 GiB`) | W8A16 dense+shared, XeBit3 MoE `gate_up`, XeBit4 `down_proj` | `0.11106` / `0.18396` | 10–16 GB cards with MoE offload; `224K` on B60 |
+| `XeBit4.9` Standard | `4.906` | `18.74 GiB` (`19.48 GiB`) | W8A16 dense+shared, XeBit4 all MoE | `0.06581` / `0.11622` | default on B65/B70; `384K` BF16 KV |
+| `XeBit6.1` Ultra | `6.113` | `23.66 GiB` (`24.40 GiB`) | W8A16 dense+shared + all 40 MoE `down_proj`, XeBit4 `gate_up` | `0.05206` / `0.10755` | `192K–224K` on B70; `768K` on 2×B60; `1M+Vision` on 2×B70 |
+| `XeBit8.6` Max | `8.555` | `32.22 GiB` (`17.84 GiB/GPU` TP2) | all-W8A16 INT8 dense, shared, and 256 routed experts | `0.03194` / `0.06848` | `896K` on 2×B70; near-lossless quality rung |
+
+The quality figures are runtime-faithful `--eval-seq-logits` results on `n = 2,048 (4×512)` windows per domain against BF16 gold, not cross-harness perplexity numbers (`docs/QUANTIZATION-TIERS.md`).
+
+### 6.2 KV-cache compression ladder (sources: `CHANGELOG.md`, `docs/AGENT-UPGRADE-v0.10.0.md`, `docs/AGENT-UPGRADE-v0.11.0.md`)
+
+- **INT8 QSA KV:** about `2x` KV VRAM reduction and the established long-context default.
+- **Packed INT4 QSA KV (`--kv-quant int4`, v0.10.0):** about **`3.4x`** KV VRAM reduction with XMX prefill and 128-GRF sparse decode (`qwen4_kv_int4` / `_decode128`, `0 B` spill).
+- **ManifoldKV (`--kv-quant manifold_2b|3b|4b|5b`, v0.11.0):** **`3.12x–7.53x`** KV compression using zero-byte Cauchy-Schwarz preconditioning, orthonormal in-register FWHT-256, exact `N(0,1)` Lloyd-Max codebooks, asymmetric optimal scaling, and exact 4-token BF16 attention sinks. This is a different design point from scalar INT4: rotation + vector quantization rather than per-element integer quantization.
+- **Hardware-MMU unified paged KV + COW Tier-2 dedup:** capacity and reuse systems, not quantization. They change residency economics without changing attention numerics (`docs/AGENT-UPGRADE-v0.9.0.md`).
+
+### 6.3 Weight/activation quantization rules reinforced by v0.10/v0.11
+
+- **W8A16 remains the decode correctness anchor:** dense, shared expert, Hyper-Connections, and `lm_head` use row-wise INT8 weights with BF16 activations; large-batch prefill may use W8A8/XMX as a measured lossy speed arm (`docs/QUANTIZATION-TIERS.md`; `CHANGELOG.md`).
+- **Fused FWHT+ActQ is a memory-structure optimization, not a license to change math:** preserve bit-exact rounding/order wherever decode and verify must be M-invariant (`docs/optimization_playbook.md`).
+- **W3A8/W4A8 prefill DPAS is now a primitive:** value-returning 2-D block reads, 3-op 16-bit-scale SWAR unpack, and panel swizzles are the correct implementation substrate (`CHANGELOG.md`).
+- **DFlash-2 W4A16 is opt-in:** `XE_DFLASH_W4=1` plus a `32K` vocab map reduces draft latency **`1.06 -> 0.92 ms`** while preserving `ndiff = 0/127` in the reported configuration (`CHANGELOG.md`).
+- **Sub-4-bit routed weights still face the scalar-ALU unpack roofline:** register-only, few-ops-per-weight decode remains mandatory; ManifoldKV applies the vector-quantization idea to KV, not a blanket proof that 2-bit weights are now free.
