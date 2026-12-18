@@ -58,7 +58,7 @@ Never treat Intel XPU as "CUDA with different names." Reason from the actual Bat
 | Microbenchmark wins `3x` but live decode drops `-10%` | Check combine-kernel traffic & L2 pressure inside captured XPU graph | Revert immediately (`DNR-030`!); never trust isolated 1-layer microbenchmarks without live graph-replay A/B |
 | Thinking model returns `content=""` on retrieval test | Inspect `completion_tokens_details.reasoning_tokens` | Raise `max_tokens >= 512` (never `128`/`256`, which `<thinking>` can saturate at 128K!) |
 | Plugin refuses Vision (`requires --language-model-only`) | Read upstream NVIDIA `vision.py` & checkpoint `model.visual.*` bytes | Port pure PyTorch XPU ops + `F.scaled_dot_product_attention(..., is_causal=False)` (0 PTX, `29 ms` for 2 images!) |
-| Display B70 OOMs on a recipe that fits dedicated card | Check `/sys/class/drm/<card>-*/status` & desktop `drm-resident-vram0` | Prefer dedicated non-display card; on display card cap `gmu <= 1 - (desktop + 1 GiB)/total` & step `ctx` to `ctx_safe` |
+| Display B70 OOMs on a recipe that fits dedicated card | Check `/sys/class/drm/<card>-*/status` & compositor `drm-resident-vram0` | Prefer dedicated non-display card; on display card cap `gmu <= 1 - (compositor_vram + 1 GiB)/total` & step `ctx` to `ctx_safe` |
 | `pkill -f <path>` kills your own shell script | Shell's own command line matched `<path>`! | Filter PIDs explicitly: `ps -eo pid,args \| awk '/pat/ && !/awk/ {print $1}' \| xargs -r kill -TERM` |
 | Quantized/FP8 KV promoted on pool size alone | Check `config.json` K/V norms/clips + run held-out PPL & recall | Measure matched BF16 vs FP8 held-out PPL (`4K -> max`) + `15%` oldest / `55%` mid dual-needle recall before shipping |
 

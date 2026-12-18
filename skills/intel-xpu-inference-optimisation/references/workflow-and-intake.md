@@ -34,7 +34,7 @@ Before downloading a single gigabyte, converting weights, or writing code:
    - Check open PRs and plugin repos across `vllm`, `vllm-xpu-kernels`, `TensorFold`, `exl3xpu`, `llama.cpp`, and `Strata` (e.g. `mgaruccio/vllm-inkling2-xpu`, vLLM PR `#69186`, TensorFold PR `#3586`, llama.cpp `#31125`).
    - Read `references/gotchas.md` (`DNR-001`..`DNR-053`) — never retry a closed class unless its **Revisit when** condition is met.
 3. **Run host preflight & price the Xe2 roofline:**
-   - Run `python3 scripts/b70_preflight.py`: pick a free **non-display** B70 (`is_display == False`); if forced onto a display-driving card, budget `desktop_vram_mib + 1 GiB` (typically `1.5–4.6 GiB` lost to KDE/GNOME!).
+   - Run `python3 scripts/b70_preflight.py`: pick a free **non-display** B70 (`is_display == False`); if forced onto a display-driving card, budget `compositor_vram_mib + 1 GiB` (typically `1.5–4.6 GiB` lost to KDE/GNOME!).
    - Run `python3 scripts/b70_ceiling.py`: compute active bytes/tok, theoretical decode ceiling (`active_bytes / 521 GB/s`), KV bytes/tok (full-attn vs SWA), and prefill TFLOPS ceiling.
 
 ### Phase 0.5 — Auditing External Community Repos & Third-Party Quants (Zero GPU Time)
