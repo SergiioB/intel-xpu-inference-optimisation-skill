@@ -1,8 +1,8 @@
 # intel-xpu-inference-optimisation-skill
 
-An open-standard agent skill for **hill-climbing local LLM serving speed, maximum context, and energy efficiency on Intel Arc Pro B60/B70 (Battlemage Xe2, `bmg_g31`) and Intel XPU GPUs** across **`vLLM XPU`**, **`TensorFold XPU`**, **`exl3xpu`**, **`llama.cpp SYCL`**, and **`Strata / XeStrata`**.
+An open-standard agent skill for **hill-climbing local LLM serving speed, maximum context, and energy efficiency on Intel Arc Battlemage GPUs (`bmg_g21` & `bmg_g31`: B570 / B580 / Pro B50 / Pro B60 / Pro B65 / Pro B70) and Intel XPU GPUs** across **`xe-serve`**, **`vLLM XPU`**, **`TensorFold XPU`**, **`exl3xpu`**, **`llama.cpp SYCL`**, and **`Strata / XeStrata`**.
 
-Distilled from months of measured campaigns across **8+ model families** and **53 closed arms (`DNR-001`–`DNR-053`)** in the [Intel Arc Pro B70 Inference Cookbook](https://github.com/SergiioB/intel-arc-pro-b70-inference-cookbook) and B70-DOCS research program, inspired by `sybil-solutions/inference-optimisation-skill` and specialized end-to-end for Intel Xe2 silicon, Level Zero, SYCL, Triton, and CUTLASS Xe2.
+Distilled from months of measured campaigns across **9+ model families**, **68+ closed arms (`DNR-001`–`DNR-068` + `xe-serve` `v0.14`–`v0.17` silicon laws)** in the [Intel Arc Pro B70 Inference Cookbook](https://github.com/SergiioB/intel-arc-pro-b70-inference-cookbook), [`xe-serve`](https://github.com/SergiioB/xe-serve), and B70-DOCS research program, specialized end-to-end for Intel Xe2 silicon, Level Zero, OpenCL AOT, SYCL, Triton, and CUTLASS Xe2.
 
 ## Measured B70 Wins Distilled Into This Skill (32 GB Arc Pro B70, 150–230 W)
 
